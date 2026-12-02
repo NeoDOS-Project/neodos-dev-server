@@ -5,6 +5,7 @@ use std::sync::Arc;
 use neodos_toolkit::database::Database;
 use neodos_toolkit::analysis::{kernel, abi, consistency};
 use neodos_toolkit::analysis::consistency::{ConsistencyIssue, Severity};
+use neodos_toolkit::parsers::neofs;
 
 use crate::server::ToolSpec;
 
@@ -281,6 +282,47 @@ impl McpTools {
         )
     }
 
+    pub fn validate_neofs_image(&self) -> ToolSpec {
+        Self::make_tool(
+            "validate_neofs_image",
+            "Validate the offline layout of a NeoFS v2 (NE2) image: superblock, directory B-trees, file extents, free list, overlaps and block coverage",
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "NE2 image path, absolute or relative to the NeoDOS checkout (default: data/neodos_image.img). A GPT disk image is rejected."
+                    }
+                }
+            }),
+            {
+                let root = self.root.clone();
+                move |params| {
+                    let neodos = neodos_root(&root);
+                    let requested = params
+                        .get("path")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or("data/neodos_image.img");
+                    let path = if Path::new(requested).is_absolute() {
+                        PathBuf::from(requested)
+                    } else {
+                        neodos.join(requested)
+                    };
+                    let data = match std::fs::read(&path) {
+                        Ok(data) => data,
+                        Err(err) => {
+                            return format!("Cannot read {}: {err}", path.display());
+                        }
+                    };
+                    let report = neofs::validate_image(&data);
+                    let mut out = format!("Image: {}\n", path.display());
+                    out.push_str(&report.summary());
+                    out
+                }
+            },
+        )
+    }
+
     pub fn list_loaded_modules(&self) -> ToolSpec {
         Self::make_tool(
             "list_loaded_modules",
@@ -525,6 +567,7 @@ impl McpTools {
             self.get_kernel_architecture(),
             self.get_build_errors(),
             self.list_loaded_modules(),
+            self.validate_neofs_image(),
             self.check_abi_compatibility(),
             self.check_consistency(),
             self.boot_phases(),
@@ -607,6 +650,62 @@ mod tests {
         let out = call(tools.list_loaded_modules(), &[("category", "all")]);
         assert!(out.contains("pci.nem"), "{out}");
         assert!(out.contains("libfoo.nxl"), "{out}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Write a minimal but complete NE2 image: superblock, free-list node and
+    /// an empty root leaf. Mirrors the kernel's on-disk layout.
+    fn write_minimal_ne2(path: &Path) {
+        const BLOCK: usize = 4096;
+        let mut image = vec![0u8; 4 * BLOCK];
+        let put16 = |buf: &mut [u8], off: usize, v: u16| {
+            buf[off..off + 2].copy_from_slice(&v.to_le_bytes());
+        };
+        let put32 = |buf: &mut [u8], off: usize, v: u32| {
+            buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        };
+        let put64 = |buf: &mut [u8], off: usize, v: u64| {
+            buf[off..off + 8].copy_from_slice(&v.to_le_bytes());
+        };
+        // Root leaf at block 2 (empty).
+        put16(&mut image[2 * BLOCK..], 0, 1);
+        put16(&mut image[2 * BLOCK..], 2, 0);
+        // Free list at block 1: [3, 4).
+        put16(&mut image[BLOCK..], 0, 3);
+        put16(&mut image[BLOCK..], 2, 1);
+        put64(&mut image[BLOCK..], 8, 3);
+        put32(&mut image[BLOCK..], 16, 1);
+        // Superblock.
+        put32(&mut image, 0, 0x0032_454E);
+        put32(&mut image, 4, 2);
+        put64(&mut image, 8, 2);
+        put64(&mut image, 32, 4);
+        put64(&mut image, 40, 3);
+        put64(&mut image, 48, 1);
+        put64(&mut image, 93, 1);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, image).unwrap();
+    }
+
+    #[test]
+    fn validates_neofs_image() {
+        let base = fixture("neofs-valid");
+        let tools = McpTools::new(base.clone(), Arc::new(Database::new()));
+        let image = base.join("neodos/data/neodos_image.img");
+        write_minimal_ne2(&image);
+        let out = call(tools.validate_neofs_image(), &[]);
+        assert!(out.contains("VALID"), "{out}");
+        assert!(out.contains("blocks: 4"), "{out}");
+        assert!(out.contains("free: 1 block"), "{out}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn reports_missing_neofs_image() {
+        let base = fixture("neofs-missing");
+        let tools = McpTools::new(base.clone(), Arc::new(Database::new()));
+        let out = call(tools.validate_neofs_image(), &[]);
+        assert!(out.contains("Cannot read"), "{out}");
         let _ = std::fs::remove_dir_all(&base);
     }
 

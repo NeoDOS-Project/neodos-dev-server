@@ -274,6 +274,9 @@ impl LspHandlers {
         let target_id = sym.id;
         let ref_ids = self.db.references_for(&target_id);
 
+        // `lsp_types::Uri` carries a `Cell` internally, but its `Hash`/`Eq`
+        // ignore it; the map is only used to group edits by document.
+        #[allow(clippy::mutable_key_type)]
         let mut changes: HashMap<lsp_types::Uri, Vec<TextEdit>> = HashMap::new();
 
         let def_uri = path_to_uri(&sym.file);

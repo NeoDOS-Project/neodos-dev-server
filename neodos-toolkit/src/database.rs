@@ -132,6 +132,12 @@ pub struct Database {
     pub all_files: parking_lot::RwLock<Vec<PathBuf>>,
 }
 
+impl Default for Database {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Database {
     pub fn new() -> Self {
         Self {

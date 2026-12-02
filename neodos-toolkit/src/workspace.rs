@@ -152,7 +152,7 @@ mod tests {
         let cfg = Arc::new(NeodosConfig::default());
         *cfg.workspace.roots.write() = vec![dir.path().to_path_buf()];
         let wm = WorkspaceManager::new(cfg);
-        wm.register_files(&[file.clone()]);
+        wm.register_files(std::slice::from_ref(&file));
 
         let first_poll = wm.poll_for_changes();
         assert!(first_poll.is_empty());

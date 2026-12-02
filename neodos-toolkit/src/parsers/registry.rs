@@ -1,6 +1,5 @@
 /// NeoDOS Registry Hive (NEOH) parser.
 /// Ported from scripts/mcp_server/parsers/registry_hive.py
-
 pub const HIVE_MAGIC: u32 = 0x484F454E; // b"NEOH"
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

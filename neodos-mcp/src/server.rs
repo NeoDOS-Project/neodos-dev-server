@@ -109,16 +109,8 @@ impl McpServer {
         };
 
         match result {
-            Ok(val) => {
-                if let Some(id_val) = id {
-                    Some(make_response(id_val, &val))
-                } else {
-                    None
-                }
-            }
-            Err(err_msg) => {
-                Some(make_error(id, -32603, &err_msg))
-            }
+            Ok(val) => id.map(|id_val| make_response(id_val, &val)),
+            Err(err_msg) => Some(make_error(id, -32603, &err_msg)),
         }
     }
 

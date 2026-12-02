@@ -224,10 +224,10 @@ impl LspServer {
                     if !roots.is_empty() {
                         *self.config.workspace.roots.write() = roots;
                     }
-                } else if let Some(uri) = root_from_deprecated {
-                    if let Some(path) = url::Url::parse(uri.as_str()).ok().and_then(|u| u.to_file_path().ok()) {
-                        *self.config.workspace.roots.write() = vec![path];
-                    }
+                } else if let Some(uri) = root_from_deprecated
+                    && let Some(path) = url::Url::parse(uri.as_str()).ok().and_then(|u| u.to_file_path().ok())
+                {
+                    *self.config.workspace.roots.write() = vec![path];
                 }
 
                 self._client_caps = p.capabilities;

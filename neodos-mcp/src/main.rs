@@ -18,12 +18,11 @@ fn find_neodos_root() -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_default();
     let mut path = Some(cwd.as_path());
     while let Some(p) = path {
-        if p.join("AGENTS.md").exists() {
-            if let Ok(content) = std::fs::read_to_string(p.join("AGENTS.md")) {
-                if content.contains("NeoDOS") {
-                    return p.to_path_buf();
-                }
-            }
+        if p.join("AGENTS.md").exists()
+            && let Ok(content) = std::fs::read_to_string(p.join("AGENTS.md"))
+            && content.contains("NeoDOS")
+        {
+            return p.to_path_buf();
         }
         if p.join("neodos-kernel").is_dir() {
             return p.to_path_buf();

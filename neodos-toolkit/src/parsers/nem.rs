@@ -1,6 +1,5 @@
 /// NEM v3 driver format parser.
 /// Ported from scripts/mcp_server/parsers/nem_parser.py
-
 pub const NEM_MAGIC_V3: &[u8; 4] = b"NEM3";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

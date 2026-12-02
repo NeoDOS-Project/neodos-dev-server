@@ -38,6 +38,7 @@ neodos-mcp
 | `get_kernel_architecture` | Memory layout, boot phases, subsystem boundaries |
 | `get_build_errors` | Validate build artifacts (kernel.elf, bootloader.efi, disk image) |
 | `list_loaded_modules` | List NEM drivers and NXL libraries |
+| `validate_neofs_image` | Validate a NeoFS v2 (NE2) image layout: B-trees, extents, free list, overlaps and coverage |
 | `check_abi_compatibility` | Check NEM driver ABI vs kernel ABI |
 | `check_consistency` | Validate architectural invariants |
 | `boot_phases` | Show kernel boot phase sequence |

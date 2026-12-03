@@ -38,7 +38,14 @@ fn get_neodos_version(root: &std::path::Path) -> String {
         for line in content.lines() {
             let trimmed = line.trim();
             if let Some(ver) = trimmed.strip_prefix("**Version:** v") {
-                return ver.trim().to_string();
+                // Export only the version token; the rest of the AGENTS line
+                // (tests, ABI, ...) is documentation, not a server version.
+                return ver
+                    .split(|c: char| c.is_whitespace() || c == '|')
+                    .next()
+                    .unwrap_or("dev")
+                    .trim()
+                    .to_string();
             }
         }
     }

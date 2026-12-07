@@ -15,6 +15,7 @@ pub struct ToolSpec {
 pub struct McpServer {
     name: String,
     version: String,
+    title: Option<String>,
     tools: Vec<ToolSpec>,
     initialized: bool,
 }
@@ -24,9 +25,15 @@ impl McpServer {
         Self {
             name: name.to_string(),
             version: version.to_string(),
+            title: None,
             tools: Vec::new(),
             initialized: false,
         }
+    }
+
+    /// Human-readable server title (e.g. the NeoDOS version it serves).
+    pub fn set_title(&mut self, title: &str) {
+        self.title = Some(title.to_string());
     }
 
     pub fn register_tool(&mut self, spec: ToolSpec) {
@@ -120,13 +127,17 @@ impl McpServer {
             "resources": {},
             "prompts": {},
         });
+        let mut server_info = serde_json::json!({
+            "name": self.name.as_str(),
+            "version": self.version.as_str(),
+        });
+        if let Some(title) = &self.title {
+            server_info["title"] = Value::String(title.clone());
+        }
         Ok(serde_json::json!({
             "protocolVersion": "2025-11-25",
             "capabilities": server_caps,
-            "serverInfo": {
-                "name": self.name,
-                "version": self.version,
-            }
+            "serverInfo": server_info,
         }))
     }
 
@@ -179,4 +190,32 @@ fn make_error(id: Option<Value>, code: i32, message: &str) -> String {
             "message": msg,
         }
     }).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn initialize(server: &mut McpServer) -> Value {
+        let line = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+        let response = server.handle_line(line).expect("initialize response");
+        serde_json::from_str(&response).expect("valid JSON")
+    }
+
+    #[test]
+    fn initialize_reports_server_version_and_product_title() {
+        let mut server = McpServer::new("neodos-mcp", "0.2.0");
+        server.set_title("NeoDOS 0.56.4 MCP");
+        let value = initialize(&mut server);
+        assert_eq!(value["result"]["serverInfo"]["name"], "neodos-mcp");
+        assert_eq!(value["result"]["serverInfo"]["version"], "0.2.0");
+        assert_eq!(value["result"]["serverInfo"]["title"], "NeoDOS 0.56.4 MCP");
+    }
+
+    #[test]
+    fn initialize_without_title_keeps_only_name_and_version() {
+        let mut server = McpServer::new("neodos-mcp", "0.2.0");
+        let value = initialize(&mut server);
+        assert!(value["result"]["serverInfo"]["title"].is_null());
+    }
 }

@@ -48,6 +48,12 @@ neodos-mcp
 | `scheduler_info` | Show priority scheduler, run queues, SMP |
 | `ipc_info` | Show pipes, IRP, work queue, event bus |
 
+### Versioning
+
+`serverInfo.version` is the version of the MCP server crate (workspace
+version). `serverInfo.title` carries the NeoDOS version the server was built
+against, read from the checkout's `AGENTS.md`. The startup log prints both.
+
 ## Architecture
 
 ```

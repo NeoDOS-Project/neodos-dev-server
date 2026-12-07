@@ -1,13 +1,100 @@
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use neodos_toolkit::database::Database;
-use neodos_toolkit::analysis::{kernel, abi, consistency};
 use neodos_toolkit::analysis::consistency::{ConsistencyIssue, Severity};
+use neodos_toolkit::analysis::{abi, consistency, kernel};
+use neodos_toolkit::database::Database;
 use neodos_toolkit::parsers::neofs;
 
 use crate::server::ToolSpec;
+
+/// Maximum time a repository check may run before it is killed.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
+/// Cap each captured stream so a noisy check cannot bloat the MCP response.
+const CHECK_MAX_CAPTURE: usize = 64 * 1024;
+
+struct CheckOutcome {
+    ok: bool,
+    exit_code: i32,
+    duration_ms: u128,
+    timed_out: bool,
+    stdout: String,
+    stderr: String,
+}
+
+fn truncate_capture(mut text: String) -> String {
+    if text.len() > CHECK_MAX_CAPTURE {
+        let mut end = CHECK_MAX_CAPTURE;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        text.push_str("\n... [truncated]");
+    }
+    text
+}
+
+/// Run a command with a hard timeout, capturing stdout/stderr without letting
+/// a full pipe block the child.
+fn run_command(
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+    timeout: Duration,
+) -> std::io::Result<CheckOutcome> {
+    let mut child = Command::new(program)
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let stdout_reader = std::thread::spawn(move || {
+        let mut buf = String::new();
+        if let Some(mut pipe) = stdout_pipe {
+            let _ = pipe.read_to_string(&mut buf);
+        }
+        buf
+    });
+    let stderr_reader = std::thread::spawn(move || {
+        let mut buf = String::new();
+        if let Some(mut pipe) = stderr_pipe {
+            let _ = pipe.read_to_string(&mut buf);
+        }
+        buf
+    });
+
+    let start = Instant::now();
+    let (timed_out, status) = loop {
+        if let Some(status) = child.try_wait()? {
+            break (false, status);
+        }
+        if start.elapsed() >= timeout {
+            let _ = child.kill();
+            let status = child.wait()?;
+            break (true, status);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+
+    let stdout = truncate_capture(stdout_reader.join().unwrap_or_default());
+    let stderr = truncate_capture(stderr_reader.join().unwrap_or_default());
+    Ok(CheckOutcome {
+        ok: !timed_out && status.success(),
+        exit_code: status.code().unwrap_or(-1),
+        duration_ms: start.elapsed().as_millis(),
+        timed_out,
+        stdout,
+        stderr,
+    })
+}
 
 /// Resolve the actual NeoDOS checkout when the MCP root is its parent directory
 /// (e.g. `~/rust-os` instead of `~/rust-os/neodos`).
@@ -456,6 +543,109 @@ impl McpTools {
         )
     }
 
+    pub fn run_check(&self) -> ToolSpec {
+        let root = self.root.clone();
+        Self::make_tool(
+            "run_check",
+            "Run a read-only NeoDOS repository check and return structured JSON \
+             (check: skills, i18n, irq_locks, keyboard_layouts, version, dead_code)",
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "check": {
+                        "type": "string",
+                        "enum": ["skills", "i18n", "irq_locks", "keyboard_layouts", "version", "dead_code"]
+                    },
+                    "build_json": {
+                        "type": "string",
+                        "description": "Path to `cargo build --message-format=json` output (dead_code only; default /tmp/neodos-build.json)"
+                    }
+                },
+                "required": ["check"]
+            }),
+            move |params| {
+                let check = params
+                    .get("check")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("");
+                let neodos = neodos_root(&root);
+
+                let (program, args) = match check {
+                    "skills" => ("bash", vec!["scripts/check-skills.sh".to_string()]),
+                    "i18n" => ("bash", vec!["scripts/check-i18n.sh".to_string()]),
+                    "irq_locks" => ("bash", vec!["scripts/check-irq-locks.sh".to_string()]),
+                    "keyboard_layouts" => {
+                        ("bash", vec!["scripts/check-keyboard-layouts.sh".to_string()])
+                    }
+                    "version" => ("bash", vec!["scripts/check-version.sh".to_string()]),
+                    "dead_code" => {
+                        let build_json = params
+                            .get("build_json")
+                            .and_then(|value| value.as_str())
+                            .map(PathBuf::from)
+                            .unwrap_or_else(|| PathBuf::from("/tmp/neodos-build.json"));
+                        if !build_json.is_file() {
+                            return serde_json::json!({
+                                "check": check,
+                                "ok": false,
+                                "error": format!(
+                                    "build JSON not found at {}; run `cargo build --message-format=json > {}` first",
+                                    build_json.display(), build_json.display()
+                                )
+                            })
+                            .to_string();
+                        }
+                        (
+                            "python3",
+                            vec![
+                                "scripts/check-dead-code.py".to_string(),
+                                "--json-file".to_string(),
+                                build_json.display().to_string(),
+                            ],
+                        )
+                    }
+                    _ => {
+                        return serde_json::json!({
+                            "check": check,
+                            "ok": false,
+                            "error": "unknown check; expected one of: skills, i18n, irq_locks, keyboard_layouts, version, dead_code"
+                        })
+                        .to_string();
+                    }
+                };
+
+                let script = neodos.join(&args[0]);
+                if !script.is_file() {
+                    return serde_json::json!({
+                        "check": check,
+                        "ok": false,
+                        "error": format!("script not found: {}", script.display())
+                    })
+                    .to_string();
+                }
+
+                match run_command(program, &args, &neodos, CHECK_TIMEOUT) {
+                    Ok(outcome) => serde_json::json!({
+                        "check": check,
+                        "ok": outcome.ok,
+                        "exit_code": outcome.exit_code,
+                        "duration_ms": outcome.duration_ms,
+                        "timed_out": outcome.timed_out,
+                        "stdout": outcome.stdout,
+                        "stderr": outcome.stderr,
+                    })
+                    .to_string(),
+                    Err(err) => serde_json::json!({
+                        "check": check,
+                        "ok": false,
+                        "error": format!("failed to run {program}: {err}")
+                    })
+                    .to_string(),
+                }
+            },
+        )
+    }
+
     pub fn boot_phases(&self) -> ToolSpec {
         Self::make_tool(
             "boot_phases",
@@ -570,6 +760,7 @@ impl McpTools {
             self.validate_neofs_image(),
             self.check_abi_compatibility(),
             self.check_consistency(),
+            self.run_check(),
             self.boot_phases(),
             self.memory_layout(),
             self.security_info(),
@@ -724,6 +915,79 @@ mod tests {
 
         let all = call(tools.check_consistency(), &[("targets", "all")]);
         assert!(all.contains("Invariants ("), "{all}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    fn write_fixture_script(base: &Path, name: &str, body: &str) {
+        let neodos = base.join("neodos");
+        std::fs::create_dir_all(neodos.join("scripts")).unwrap();
+        std::fs::write(neodos.join("scripts").join(name), body).unwrap();
+    }
+
+    #[test]
+    fn run_check_rejects_unknown_check() {
+        let base = fixture("check-unknown");
+        let tools = McpTools::new(base.clone(), Arc::new(Database::new()));
+        let out = call(tools.run_check(), &[("check", "rm_rf")]);
+        let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(value["ok"], false);
+        assert!(value["error"].as_str().unwrap().contains("unknown check"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn run_check_reports_missing_script() {
+        let base = fixture("check-missing");
+        let tools = McpTools::new(base.clone(), Arc::new(Database::new()));
+        let out = call(tools.run_check(), &[("check", "version")]);
+        let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(value["ok"], false);
+        assert!(value["error"].as_str().unwrap().contains("script not found"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn run_check_runs_fixture_script() {
+        let base = fixture("check-run");
+        write_fixture_script(&base, "check-version.sh", "#!/bin/sh\necho fixture-ok\n");
+        let tools = McpTools::new(base.clone(), Arc::new(Database::new()));
+        let out = call(tools.run_check(), &[("check", "version")]);
+        let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(value["ok"], true, "{out}");
+        assert_eq!(value["exit_code"], 0, "{out}");
+        assert!(value["stdout"].as_str().unwrap().contains("fixture-ok"));
+        assert_eq!(value["timed_out"], false);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn run_check_reports_nonzero_exit() {
+        let base = fixture("check-fail");
+        write_fixture_script(&base, "check-version.sh", "#!/bin/sh\necho broken >&2\nexit 3\n");
+        let tools = McpTools::new(base.clone(), Arc::new(Database::new()));
+        let out = call(tools.run_check(), &[("check", "version")]);
+        let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(value["ok"], false);
+        assert_eq!(value["exit_code"], 3);
+        assert!(value["stderr"].as_str().unwrap().contains("broken"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn run_check_dead_code_requires_build_json() {
+        let base = fixture("check-dead-code");
+        let tools = McpTools::new(base.clone(), Arc::new(Database::new()));
+        let missing = base.join("does-not-exist.json");
+        let out = call(
+            tools.run_check(),
+            &[
+                ("check", "dead_code"),
+                ("build_json", missing.to_str().unwrap()),
+            ],
+        );
+        let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(value["ok"], false);
+        assert!(value["error"].as_str().unwrap().contains("build JSON not found"));
         let _ = std::fs::remove_dir_all(&base);
     }
 }

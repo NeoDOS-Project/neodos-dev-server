@@ -41,6 +41,7 @@ neodos-mcp
 | `validate_neofs_image` | Validate a NeoFS v2 (NE2) image layout: B-trees, extents, free list, overlaps and coverage |
 | `check_abi_compatibility` | Check NEM driver ABI vs kernel ABI |
 | `check_consistency` | Validate architectural invariants |
+| `run_check` | Run a repository check (`skills`, `i18n`, `irq_locks`, `keyboard_layouts`, `version`, `dead_code`) and return structured JSON |
 | `boot_phases` | Show kernel boot phase sequence |
 | `memory_layout` | Show kernel memory regions and allocators |
 | `security_info` | Show SID/Token/ACL/SAM structure |
@@ -65,7 +66,7 @@ neodos-dev-server/
 │   └── handlers.rs         # LSP request handlers → toolkit
 └── neodos-mcp/             # MCP transport + tools (thin)
     ├── server.rs           # JSON-RPC 2.0 stdio engine
-    └── tools.rs            # 12 MCP tool implementations → toolkit
+    └── tools.rs            # 14 MCP tool implementations → toolkit
 ```
 
 ## Why Rust instead of Python?

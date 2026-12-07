@@ -62,11 +62,12 @@ fn main() {
 
     let root_dir = find_neodos_root();
     unsafe { std::env::set_var("NEODOS_ROOT", &root_dir); }
-    let version = get_neodos_version(&root_dir);
+    let neodos_version = get_neodos_version(&root_dir);
+    let server_version = env!("CARGO_PKG_VERSION");
 
     log::info!(
-        "NeoDOS MCP v{} starting (neodos v{}, root: {})",
-        env!("CARGO_PKG_VERSION"), version, root_dir.display()
+        "NeoDOS MCP v{} starting (NeoDOS v{}, root: {})",
+        server_version, neodos_version, root_dir.display()
     );
 
     if std::env::args().any(|a| a == "--help" || a == "-h") {
@@ -87,7 +88,8 @@ fn main() {
 
     let tools = McpTools::new(root_dir, db.clone());
 
-    let mut server = McpServer::new("neodos-mcp", &version);
+    let mut server = McpServer::new("neodos-mcp", server_version);
+    server.set_title(&format!("NeoDOS {neodos_version} MCP"));
     server.register_all_tools(&tools);
 
     log::info!("MCP server ready with {} tools", server.tool_count());
